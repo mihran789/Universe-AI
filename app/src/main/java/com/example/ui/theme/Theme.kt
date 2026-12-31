@@ -1,52 +1,124 @@
 package com.example.ui.theme
 
-import android.os.Build
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
-private val DarkColorScheme =
-  darkColorScheme(primary = Purple80, secondary = PurpleGrey80, tertiary = Pink80)
+enum class ThemePreference {
+    DARK,
+    LIGHT,
+    SYSTEM,
+}
 
-private val LightColorScheme =
-  lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40,
+private val UniversDarkColorScheme = darkColorScheme(
+    primary = AuroraCyan,
+    onPrimary = ObsidianVoid,
+    primaryContainer = AuroraCyanDark,
+    onPrimaryContainer = AuroraCyan,
+    secondary = CelestialIndigo,
+    onSecondary = ObsidianVoid,
+    secondaryContainer = CelestialIndigoDark,
+    onSecondaryContainer = StarlightWhite,
+    tertiary = StarlightGold,
+    onTertiary = ObsidianVoid,
+    tertiaryContainer = StarlightGoldDark,
+    onTertiaryContainer = StarlightGold,
+    background = ObsidianVoid,
+    onBackground = StarlightWhite,
+    surface = ObsidianVoid,
+    onSurface = StarlightWhite,
+    surfaceVariant = ObsidianSurface,
+    onSurfaceVariant = StarlightMuted,
+    surfaceContainerLowest = ObsidianVoid,
+    surfaceContainerLow = ObsidianDeep,
+    surfaceContainer = ObsidianSurface,
+    surfaceContainerHigh = ObsidianSurfaceElevated,
+    surfaceContainerHighest = ObsidianSurfaceHighest,
+    outline = NebulaOutline,
+    outlineVariant = NebulaOutlineVariant,
+    error = NovaError,
+    onError = ObsidianVoid,
+    errorContainer = NovaErrorContainer,
+    onErrorContainer = NovaError,
+)
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
-  )
+private val UniversLightColorScheme = lightColorScheme(
+    primary = DeepTeal,
+    onPrimary = DaylightSurface,
+    primaryContainer = DeepTealContainer,
+    onPrimaryContainer = DeepTeal,
+    secondary = RoyalIndigo,
+    onSecondary = DaylightSurface,
+    secondaryContainer = RoyalIndigoContainer,
+    onSecondaryContainer = InkPrimary,
+    tertiary = WarmAmber,
+    onTertiary = DaylightSurface,
+    tertiaryContainer = WarmAmberContainer,
+    onTertiaryContainer = WarmAmber,
+    background = DaylightCanvas,
+    onBackground = InkPrimary,
+    surface = DaylightCanvas,
+    onSurface = InkPrimary,
+    surfaceVariant = DaylightSurfaceLow,
+    onSurfaceVariant = InkSecondary,
+    surfaceContainerLowest = DaylightSurface,
+    surfaceContainerLow = DaylightSurfaceLow,
+    surfaceContainer = DaylightSurface,
+    surfaceContainerHigh = DaylightSurfaceHigh,
+    surfaceContainerHighest = DaylightSurfaceHighest,
+    outline = InkOutline,
+    outlineVariant = InkOutlineVariant,
+    error = DaylightError,
+    onError = DaylightSurface,
+    errorContainer = DaylightErrorContainer,
+    onErrorContainer = DaylightError,
+)
+
+val UniversShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp),
+)
 
 @Composable
-fun MyApplicationTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
-  // Dynamic color is available on Android 12+
-  dynamicColor: Boolean = true,
-  content: @Composable () -> Unit,
+fun UniversAiTheme(
+    themePreference: ThemePreference = ThemePreference.DARK,
+    content: @Composable () -> Unit,
 ) {
-  val colorScheme =
-    when {
-      dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        val context = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-      }
+    val darkTheme = when (themePreference) {
+        ThemePreference.DARK -> true
+        ThemePreference.LIGHT -> false
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+    }
+    val colorScheme = if (darkTheme) UniversDarkColorScheme else UniversLightColorScheme
 
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !darkTheme
+                controller.isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
     }
 
-  MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = AppTypography,
+        shapes = UniversShapes,
+        content = content,
+    )
 }
