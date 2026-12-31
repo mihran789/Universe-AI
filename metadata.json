@@ -1,0 +1,6 @@
+{
+  "name": "univers AI",
+  "description": "Интеллектуальный ИИ-помощник univers AI с потоковым чатом, анализом изображений и историей диалогов.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
