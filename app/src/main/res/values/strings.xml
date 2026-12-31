@@ -51,4 +51,14 @@
     <string name="today_label">Сегодня</string>
     <string name="yesterday_label">Вчера</string>
     <string name="earlier_label">Ранее</string>
+    <string name="auth_subtitle">Войдите через Google, чтобы синхронизировать диалоги и настройки в облаке.</string>
+    <string name="auth_feature_sync">Облачная синхронизация чатов в реальном времени</string>
+    <string name="auth_feature_ai">Потоковые ответы и анализ фото</string>
+    <string name="auth_feature_privacy">Приватный доступ только для вашего аккаунта</string>
+    <string name="sign_in_with_google">Войти через Google</string>
+    <string name="account_section_title">Аккаунт</string>
+    <string name="account_guest_fallback">Пользователь Google</string>
+    <string name="sign_out_button">Выйти</string>
+    <string name="photo_sent_badge">Фото прикреплено</string>
+    <string name="cloud_about_label">Чаты и настройки синхронизируются в реальном времени через Firebase Firestore для вашего аккаунта Google.</string>
 </resources>

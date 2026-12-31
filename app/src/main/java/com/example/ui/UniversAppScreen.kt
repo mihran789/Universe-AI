@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,15 +67,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.local.ChatMessageEntity
-import com.example.data.local.ChatSessionEntity
+import com.example.data.remote.CloudChatMessage
+import com.example.data.remote.CloudChatSession
 import com.example.domain.AssistantMode
+import com.example.domain.StarterPrompt
+import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.components.AssistantMessageBlock
 import com.example.ui.components.ChatComposer
 import com.example.ui.components.ErrorBanner
@@ -93,6 +96,9 @@ fun UniversAppScreen(
     viewModel: UniversViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val sessions by viewModel.filteredSessions.collectAsStateWithLifecycle()
     val activeSessionId by viewModel.activeSessionId.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
@@ -102,6 +108,7 @@ fun UniversAppScreen(
     val inputText by viewModel.inputText.collectAsStateWithLifecycle()
     val pendingImagePath by viewModel.pendingImagePath.collectAsStateWithLifecycle()
     val isAttachingImage by viewModel.isAttachingImage.collectAsStateWithLifecycle()
+    val localMessageImages by viewModel.localMessageImages.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val generationState by viewModel.generationState.collectAsStateWithLifecycle()
 
@@ -111,7 +118,7 @@ fun UniversAppScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            viewModel.attachImage(uri)
+            viewModel.attachImage(context, uri)
         }
     }
 
@@ -143,6 +150,7 @@ fun UniversAppScreen(
                 ChatWorkspace(
                     showMenuButton = false,
                     messages = messages,
+                    localMessageImages = localMessageImages,
                     activeMode = activeMode,
                     inputText = inputText,
                     pendingImagePath = pendingImagePath,
@@ -152,7 +160,7 @@ fun UniversAppScreen(
                     onNewChatClick = viewModel::startNewChat,
                     onSettingsClick = { showSettings = true },
                     onSelectMode = viewModel::selectMode,
-                    onStarterClick = { viewModel.sendStarterPrompt(it.prompt, it.mode) },
+                    onStarterClick = { viewModel.sendStarterPrompt(context, it.prompt, it.mode) },
                     onInputChange = viewModel::onInputChange,
                     onPickImageClick = {
                         photoPickerLauncher.launch(
@@ -160,11 +168,11 @@ fun UniversAppScreen(
                         )
                     },
                     onRemoveImageClick = viewModel::clearPendingImage,
-                    onSendClick = { viewModel.sendMessage() },
+                    onSendClick = { viewModel.sendMessage(context) },
                     onStopClick = viewModel::stopGeneration,
-                    onRetryClick = viewModel::retryLastRequest,
+                    onRetryClick = { viewModel.retryLastRequest(context) },
                     onDismissError = viewModel::dismissError,
-                    onRegenerateClick = viewModel::regenerateLastAssistantMessage,
+                    onRegenerateClick = { viewModel.regenerateLastAssistantMessage(context) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -185,7 +193,7 @@ fun UniversAppScreen(
                                 viewModel.startNewChat()
                                 scope.launch { drawerState.close() }
                             },
-                            onSessionClick = { session: ChatSessionEntity ->
+                            onSessionClick = { session: CloudChatSession ->
                                 viewModel.openSession(session)
                                 scope.launch { drawerState.close() }
                             },
@@ -197,6 +205,7 @@ fun UniversAppScreen(
                 ChatWorkspace(
                     showMenuButton = true,
                     messages = messages,
+                    localMessageImages = localMessageImages,
                     activeMode = activeMode,
                     inputText = inputText,
                     pendingImagePath = pendingImagePath,
@@ -206,7 +215,7 @@ fun UniversAppScreen(
                     onNewChatClick = viewModel::startNewChat,
                     onSettingsClick = { showSettings = true },
                     onSelectMode = viewModel::selectMode,
-                    onStarterClick = { viewModel.sendStarterPrompt(it.prompt, it.mode) },
+                    onStarterClick = { viewModel.sendStarterPrompt(context, it.prompt, it.mode) },
                     onInputChange = viewModel::onInputChange,
                     onPickImageClick = {
                         photoPickerLauncher.launch(
@@ -214,11 +223,11 @@ fun UniversAppScreen(
                         )
                     },
                     onRemoveImageClick = viewModel::clearPendingImage,
-                    onSendClick = { viewModel.sendMessage() },
+                    onSendClick = { viewModel.sendMessage(context) },
                     onStopClick = viewModel::stopGeneration,
-                    onRetryClick = viewModel::retryLastRequest,
+                    onRetryClick = { viewModel.retryLastRequest(context) },
                     onDismissError = viewModel::dismissError,
-                    onRegenerateClick = viewModel::regenerateLastAssistantMessage,
+                    onRegenerateClick = { viewModel.regenerateLastAssistantMessage(context) },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -227,11 +236,20 @@ fun UniversAppScreen(
 
     if (showSettings) {
         SettingsBottomSheet(
+            userDisplayName = viewModel.userDisplayName,
+            userEmail = viewModel.userEmail,
             themePreference = themePreference,
             defaultMode = defaultMode,
             onThemeChange = viewModel::setThemePreference,
             onDefaultModeChange = viewModel::setDefaultMode,
             onClearAllHistory = viewModel::clearAllHistory,
+            onSignOutClick = {
+                viewModel.stopGeneration()
+                signOutFromGoogle(
+                    credentialManager = credentialManager,
+                    scope = scope,
+                )
+            },
             onDismiss = { showSettings = false },
         )
     }
@@ -241,7 +259,8 @@ fun UniversAppScreen(
 @Composable
 private fun ChatWorkspace(
     showMenuButton: Boolean,
-    messages: List<ChatMessageEntity>,
+    messages: List<CloudChatMessage>,
+    localMessageImages: Map<String, String>,
     activeMode: AssistantMode,
     inputText: String,
     pendingImagePath: String?,
@@ -251,7 +270,7 @@ private fun ChatWorkspace(
     onNewChatClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onSelectMode: (AssistantMode) -> Unit,
-    onStarterClick: (com.example.domain.StarterPrompt) -> Unit,
+    onStarterClick: (StarterPrompt) -> Unit,
     onInputChange: (String) -> Unit,
     onPickImageClick: () -> Unit,
     onRemoveImageClick: () -> Unit,
@@ -340,7 +359,8 @@ private fun ChatWorkspace(
                                 if (msg.role == "user") {
                                     UserMessageBubble(
                                         text = msg.content,
-                                        imagePath = msg.imagePath,
+                                        imagePath = localMessageImages[msg.id],
+                                        hasImage = msg.hasImage,
                                     )
                                 } else {
                                     AssistantMessageBlock(

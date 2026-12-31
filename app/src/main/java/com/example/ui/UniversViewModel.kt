@@ -1,20 +1,19 @@
 package com.example.ui
 
-import android.app.Application
+import android.content.Context
 import android.net.Uri
 import android.util.Log
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.core.ImageUtils
-import com.example.core.UserPreferences
-import com.example.data.ChatRepository
 import com.example.data.ai.UniversAiService
-import com.example.data.local.ChatMessageEntity
-import com.example.data.local.ChatSessionEntity
-import com.example.data.local.UniversDatabase
+import com.example.data.remote.CloudChatMessage
+import com.example.data.remote.CloudChatSession
+import com.example.data.remote.FirestoreChatRepository
 import com.example.domain.AssistantMode
 import com.example.ui.theme.ThemePreference
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -22,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -38,26 +38,68 @@ sealed interface GenerationUiState {
 }
 
 data class PendingRetry(
-    val sessionId: Long,
+    val sessionId: String,
     val promptText: String,
     val imagePath: String?,
     val mode: AssistantMode,
 )
 
-class UniversViewModel(application: Application) : AndroidViewModel(application) {
-    private val preferences = UserPreferences(application)
-    private val database = UniversDatabase.getInstance(application)
-    private val repository = ChatRepository(database.chatDao())
-    private val aiService = UniversAiService()
+class UniversViewModel(
+    private val repository: FirestoreChatRepository,
+    private val aiService: UniversAiService,
+    val currentUserId: String,
+    val userDisplayName: String?,
+    val userEmail: String?,
+) : ViewModel() {
 
-    val themePreference: StateFlow<ThemePreference> = preferences.themePreference
-    val defaultMode: StateFlow<AssistantMode> = preferences.defaultMode
+    private val _themePreference = MutableStateFlow(ThemePreference.DARK)
+    val themePreference: StateFlow<ThemePreference> = _themePreference.asStateFlow()
+
+    private val _defaultMode = MutableStateFlow(AssistantMode.UNIVERSAL)
+    val defaultMode: StateFlow<AssistantMode> = _defaultMode.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    val filteredSessions: StateFlow<List<ChatSessionEntity>> =
-        combine(repository.sessions, _searchQuery) { sessions, query ->
+    private val _generationState = MutableStateFlow<GenerationUiState>(GenerationUiState.Idle)
+    val generationState: StateFlow<GenerationUiState> = _generationState.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow<String?>(null)
+    val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
+
+    private val _activeMode = MutableStateFlow(AssistantMode.UNIVERSAL)
+    val activeMode: StateFlow<AssistantMode> = _activeMode.asStateFlow()
+
+    private val _inputText = MutableStateFlow("")
+    val inputText: StateFlow<String> = _inputText.asStateFlow()
+
+    private val _pendingImagePath = MutableStateFlow<String?>(null)
+    val pendingImagePath: StateFlow<String?> = _pendingImagePath.asStateFlow()
+
+    private val _isAttachingImage = MutableStateFlow(false)
+    val isAttachingImage: StateFlow<Boolean> = _isAttachingImage.asStateFlow()
+
+    private val _localMessageImages = MutableStateFlow<Map<String, String>>(emptyMap())
+    val localMessageImages: StateFlow<Map<String, String>> = _localMessageImages.asStateFlow()
+
+    val filteredSessions: StateFlow<List<CloudChatSession>> =
+        combine(
+            repository.observeSessions(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Error observing sessions", root)
+                    _generationState.value = GenerationUiState.Error(
+                        message = root.message ?: "Не удалось загрузить историю чатов.",
+                        canRetry = false,
+                    )
+                    emit(emptyList())
+                },
+            _searchQuery,
+        ) { sessions, query ->
             val trimmed = query.trim()
             if (trimmed.isEmpty()) {
                 sessions
@@ -70,15 +112,28 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
             initialValue = emptyList(),
         )
 
-    private val _activeSessionId = MutableStateFlow<Long?>(null)
-    val activeSessionId: StateFlow<Long?> = _activeSessionId.asStateFlow()
-
     @Suppress("OPT_IN_USAGE")
-    val messages: StateFlow<List<ChatMessageEntity>> =
+    val messages: StateFlow<List<CloudChatMessage>> =
         _activeSessionId
             .flatMapLatest { sessionId ->
-                if (sessionId == null) flowOf(emptyList())
-                else repository.observeMessages(sessionId)
+                if (sessionId == null) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeMessages(currentUserId, sessionId)
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) throw error
+                            val root = firestoreError ?: error
+                            Log.w(TAG, "Error observing messages", root)
+                            _generationState.value = GenerationUiState.Error(
+                                message = root.message ?: "Не удалось загрузить сообщения.",
+                                canRetry = false,
+                            )
+                            emit(emptyList())
+                        }
+                }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -86,23 +141,39 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 initialValue = emptyList(),
             )
 
-    private val _activeMode = MutableStateFlow(preferences.defaultMode.value)
-    val activeMode: StateFlow<AssistantMode> = _activeMode.asStateFlow()
-
-    private val _inputText = MutableStateFlow("")
-    val inputText: StateFlow<String> = _inputText.asStateFlow()
-
-    private val _pendingImagePath = MutableStateFlow<String?>(null)
-    val pendingImagePath: StateFlow<String?> = _pendingImagePath.asStateFlow()
-
-    private val _isAttachingImage = MutableStateFlow(false)
-    val isAttachingImage: StateFlow<Boolean> = _isAttachingImage.asStateFlow()
-
-    private val _generationState = MutableStateFlow<GenerationUiState>(GenerationUiState.Idle)
-    val generationState: StateFlow<GenerationUiState> = _generationState.asStateFlow()
-
     private var activeGenerationJob: Job? = null
     private var pendingRetry: PendingRetry? = null
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile(
+                displayName = userDisplayName,
+                themePreference = _themePreference.value,
+                defaultMode = _defaultMode.value,
+            )
+            repository.observeUserProfile(currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing user profile", firestoreError ?: error)
+                }
+                .collect { profile ->
+                    if (profile != null) {
+                        val theme = ThemePreference.entries.firstOrNull {
+                            it.name == profile.themePreference
+                        } ?: ThemePreference.DARK
+                        val mode = AssistantMode.fromKey(profile.defaultMode)
+                        _themePreference.value = theme
+                        _defaultMode.value = mode
+                        if (_activeSessionId.value == null) {
+                            _activeMode.value = mode
+                        }
+                    }
+                }
+        }
+    }
 
     fun onInputChange(text: String) {
         _inputText.value = text
@@ -113,13 +184,31 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setThemePreference(theme: ThemePreference) {
-        preferences.setThemePreference(theme)
+        _themePreference.value = theme
+        viewModelScope.launch {
+            repository.updateUserPreferences(themePreference = theme)
+                .onFailure { e ->
+                    _generationState.value = GenerationUiState.Error(
+                        message = e.localizedMessage ?: "Не удалось сохранить тему.",
+                        canRetry = false,
+                    )
+                }
+        }
     }
 
     fun setDefaultMode(mode: AssistantMode) {
-        preferences.setDefaultMode(mode)
+        _defaultMode.value = mode
         if (_activeSessionId.value == null) {
             _activeMode.value = mode
+        }
+        viewModelScope.launch {
+            repository.updateUserPreferences(defaultMode = mode)
+                .onFailure { e ->
+                    _generationState.value = GenerationUiState.Error(
+                        message = e.localizedMessage ?: "Не удалось сохранить режим.",
+                        canRetry = false,
+                    )
+                }
         }
     }
 
@@ -129,6 +218,12 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         if (sessionId != null) {
             viewModelScope.launch {
                 repository.updateSessionMode(sessionId, mode)
+                    .onFailure { e ->
+                        _generationState.value = GenerationUiState.Error(
+                            message = e.localizedMessage ?: "Не удалось обновить режим чата.",
+                            canRetry = false,
+                        )
+                    }
             }
         }
     }
@@ -137,13 +232,13 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         stopGeneration()
         clearPendingImage()
         _activeSessionId.value = null
-        _activeMode.value = preferences.defaultMode.value
+        _activeMode.value = _defaultMode.value
         _generationState.value = GenerationUiState.Idle
         _inputText.value = ""
         pendingRetry = null
     }
 
-    fun openSession(session: ChatSessionEntity) {
+    fun openSession(session: CloudChatSession) {
         stopGeneration()
         clearPendingImage()
         _activeSessionId.value = session.id
@@ -152,11 +247,12 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         pendingRetry = null
     }
 
-    fun attachImage(uri: Uri) {
+    fun attachImage(context: Context, uri: Uri) {
+        val appContext = context.applicationContext
         viewModelScope.launch {
             _isAttachingImage.value = true
             val previous = _pendingImagePath.value
-            val savedPath = ImageUtils.copyAndCompressToInternalStorage(getApplication(), uri)
+            val savedPath = ImageUtils.copyAndCompressToInternalStorage(appContext, uri)
             if (savedPath != null) {
                 if (previous != null && previous != savedPath) {
                     ImageUtils.deleteLocalImage(previous)
@@ -164,7 +260,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 _pendingImagePath.value = savedPath
             } else {
                 _generationState.value = GenerationUiState.Error(
-                    message = getApplication<Application>().getString(R.string.error_image_load),
+                    message = appContext.getString(R.string.error_image_load),
                     canRetry = false,
                 )
             }
@@ -182,21 +278,22 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendStarterPrompt(prompt: String, mode: AssistantMode) {
+    fun sendStarterPrompt(context: Context, prompt: String, mode: AssistantMode) {
         _activeMode.value = mode
-        sendMessage(overridePrompt = prompt, overrideMode = mode)
+        sendMessage(context = context, overridePrompt = prompt, overrideMode = mode)
     }
 
     fun sendMessage(
+        context: Context,
         overridePrompt: String? = null,
         overrideMode: AssistantMode? = null,
     ) {
+        val appContext = context.applicationContext
         val rawText = (overridePrompt ?: _inputText.value).trim()
         val imagePath = if (overridePrompt == null) _pendingImagePath.value else null
         if (rawText.isEmpty() && imagePath == null) return
 
-        val app = getApplication<Application>()
-        val finalPrompt = rawText.ifEmpty { app.getString(R.string.default_image_prompt) }
+        val finalPrompt = rawText.ifEmpty { appContext.getString(R.string.default_image_prompt) }
         val mode = overrideMode ?: _activeMode.value
 
         stopGeneration()
@@ -207,22 +304,26 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         activeGenerationJob = viewModelScope.launch {
             var targetSessionId = _activeSessionId.value
             try {
-                val historyBeforeSend = if (targetSessionId == null) {
+                val historyBeforeSend: List<CloudChatMessage> = if (targetSessionId == null) {
                     val title = buildSessionTitle(finalPrompt)
-                    val newId = repository.createSession(title = title, mode = mode)
+                    val newId = repository.createSession(title = title, mode = mode).getOrThrow()
                     targetSessionId = newId
                     _activeSessionId.value = newId
                     emptyList()
                 } else {
-                    repository.getMessagesOnce(targetSessionId)
+                    repository.getMessagesOnce(currentUserId, targetSessionId).getOrThrow()
                 }
 
-                repository.addMessage(
+                val savedUserMessageId = repository.addMessage(
                     sessionId = targetSessionId,
                     role = "user",
                     content = finalPrompt,
-                    imagePath = imagePath,
-                )
+                    hasImage = imagePath != null,
+                ).getOrThrow()
+
+                if (imagePath != null) {
+                    _localMessageImages.value = _localMessageImages.value + (savedUserMessageId to imagePath)
+                }
 
                 pendingRetry = PendingRetry(
                     sessionId = targetSessionId,
@@ -232,6 +333,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 )
 
                 executeStream(
+                    appContext = appContext,
                     sessionId = targetSessionId,
                     history = sanitizeHistoryForChat(historyBeforeSend),
                     promptText = finalPrompt,
@@ -241,7 +343,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI generation timed out", e)
                 _generationState.value = GenerationUiState.Error(
-                    message = app.getString(R.string.error_timeout),
+                    message = appContext.getString(R.string.error_timeout),
                     canRetry = pendingRetry != null,
                 )
             } catch (e: CancellationException) {
@@ -251,28 +353,29 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 Log.e(TAG, "AI generation failed", e)
                 _generationState.value = GenerationUiState.Error(
                     message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: app.getString(R.string.error_generic),
+                        ?: appContext.getString(R.string.error_generic),
                     canRetry = pendingRetry != null,
                 )
             }
         }
     }
 
-    fun retryLastRequest() {
+    fun retryLastRequest(context: Context) {
+        val appContext = context.applicationContext
         val retry = pendingRetry ?: return
         stopGeneration()
         _generationState.value = GenerationUiState.Loading
 
         activeGenerationJob = viewModelScope.launch {
-            val app = getApplication<Application>()
             try {
-                val allMessages = repository.getMessagesOnce(retry.sessionId)
+                val allMessages = repository.getMessagesOnce(currentUserId, retry.sessionId).getOrThrow()
                 val historyBeforeLastUser = if (allMessages.isNotEmpty() && allMessages.last().role == "user") {
                     allMessages.dropLast(1)
                 } else {
                     allMessages
                 }
                 executeStream(
+                    appContext = appContext,
                     sessionId = retry.sessionId,
                     history = sanitizeHistoryForChat(historyBeforeLastUser),
                     promptText = retry.promptText,
@@ -282,7 +385,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Retry timed out", e)
                 _generationState.value = GenerationUiState.Error(
-                    message = app.getString(R.string.error_timeout),
+                    message = appContext.getString(R.string.error_timeout),
                     canRetry = true,
                 )
             } catch (e: CancellationException) {
@@ -292,22 +395,22 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 Log.e(TAG, "Retry failed", e)
                 _generationState.value = GenerationUiState.Error(
                     message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: app.getString(R.string.error_generic),
+                        ?: appContext.getString(R.string.error_generic),
                     canRetry = true,
                 )
             }
         }
     }
 
-    fun regenerateLastAssistantMessage() {
+    fun regenerateLastAssistantMessage(context: Context) {
+        val appContext = context.applicationContext
         val sessionId = _activeSessionId.value ?: return
         stopGeneration()
         _generationState.value = GenerationUiState.Loading
 
         activeGenerationJob = viewModelScope.launch {
-            val app = getApplication<Application>()
             try {
-                val allMessages = repository.getMessagesOnce(sessionId)
+                val allMessages = repository.getMessagesOnce(currentUserId, sessionId).getOrThrow()
                 val lastModel = allMessages.lastOrNull()
                 if (lastModel == null || lastModel.role != "model") {
                     _generationState.value = GenerationUiState.Idle
@@ -321,26 +424,28 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 val userIndex = previousMessages.lastIndexOf(lastUser)
                 val history = previousMessages.take(userIndex)
                 val mode = _activeMode.value
+                val localImage = _localMessageImages.value[lastUser.id]
 
-                repository.deleteMessage(lastModel.id)
+                repository.deleteMessage(sessionId, lastModel.id).getOrThrow()
                 pendingRetry = PendingRetry(
                     sessionId = sessionId,
                     promptText = lastUser.content,
-                    imagePath = lastUser.imagePath,
+                    imagePath = localImage,
                     mode = mode,
                 )
 
                 executeStream(
+                    appContext = appContext,
                     sessionId = sessionId,
                     history = sanitizeHistoryForChat(history),
                     promptText = lastUser.content,
-                    imagePath = lastUser.imagePath,
+                    imagePath = localImage,
                     mode = mode,
                 )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Regenerate timed out", e)
                 _generationState.value = GenerationUiState.Error(
-                    message = app.getString(R.string.error_timeout),
+                    message = appContext.getString(R.string.error_timeout),
                     canRetry = pendingRetry != null,
                 )
             } catch (e: CancellationException) {
@@ -350,7 +455,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                 Log.e(TAG, "Regenerate failed", e)
                 _generationState.value = GenerationUiState.Error(
                     message = e.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: app.getString(R.string.error_generic),
+                        ?: appContext.getString(R.string.error_generic),
                     canRetry = pendingRetry != null,
                 )
             }
@@ -369,6 +474,7 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                     sessionId = sessionId,
                     role = "model",
                     content = partial,
+                    hasImage = false,
                 )
             }
         }
@@ -377,12 +483,18 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun deleteSession(sessionId: Long) {
+    fun deleteSession(sessionId: String) {
         viewModelScope.launch {
             if (_activeSessionId.value == sessionId) {
                 startNewChat()
             }
             repository.deleteSession(sessionId)
+                .onFailure { e ->
+                    _generationState.value = GenerationUiState.Error(
+                        message = e.localizedMessage ?: "Не удалось удалить чат.",
+                        canRetry = false,
+                    )
+                }
         }
     }
 
@@ -390,6 +502,12 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             startNewChat()
             repository.clearAllSessions()
+                .onFailure { e ->
+                    _generationState.value = GenerationUiState.Error(
+                        message = e.localizedMessage ?: "Не удалось очистить историю.",
+                        canRetry = false,
+                    )
+                }
         }
     }
 
@@ -400,8 +518,9 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun executeStream(
-        sessionId: Long,
-        history: List<ChatMessageEntity>,
+        appContext: Context,
+        sessionId: String,
+        history: List<CloudChatMessage>,
         promptText: String,
         imagePath: String?,
         mode: AssistantMode,
@@ -422,12 +541,13 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
                     sessionId = sessionId,
                     role = "model",
                     content = fullText,
-                )
+                    hasImage = false,
+                ).getOrThrow()
                 pendingRetry = null
                 _generationState.value = GenerationUiState.Idle
             } else {
                 _generationState.value = GenerationUiState.Error(
-                    message = getApplication<Application>().getString(R.string.error_empty_response),
+                    message = appContext.getString(R.string.error_empty_response),
                     canRetry = true,
                 )
             }
@@ -436,8 +556,8 @@ class UniversViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun sanitizeHistoryForChat(messages: List<ChatMessageEntity>): List<ChatMessageEntity> {
-        val cleaned = mutableListOf<ChatMessageEntity>()
+    private fun sanitizeHistoryForChat(messages: List<CloudChatMessage>): List<CloudChatMessage> {
+        val cleaned = mutableListOf<CloudChatMessage>()
         for (msg in messages) {
             if (msg.content.isBlank()) continue
             if (cleaned.isEmpty() && msg.role != "user") continue

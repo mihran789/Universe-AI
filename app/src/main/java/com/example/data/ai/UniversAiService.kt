@@ -2,7 +2,7 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.example.data.local.ChatMessageEntity
+import com.example.data.remote.CloudChatMessage
 import com.example.domain.AssistantMode
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -120,7 +120,7 @@ class UniversAiService {
 
     suspend fun streamReply(
         mode: AssistantMode,
-        historyMessages: List<ChatMessageEntity>,
+        historyMessages: List<CloudChatMessage>,
         promptText: String,
         attachedBitmap: Bitmap?,
         onChunkAccumulated: (String) -> Unit,

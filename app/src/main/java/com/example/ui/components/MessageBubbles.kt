@@ -63,6 +63,7 @@ import java.io.File
 fun UserMessageBubble(
     text: String,
     imagePath: String?,
+    hasImage: Boolean = !imagePath.isNullOrBlank(),
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -97,6 +98,18 @@ fun UserMessageBubble(
                             .height(170.dp)
                             .clip(RoundedCornerShape(12.dp)),
                     )
+                } else if (hasImage) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.photo_sent_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
                 }
                 Text(
                     text = text,

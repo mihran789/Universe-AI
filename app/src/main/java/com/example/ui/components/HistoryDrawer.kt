@@ -51,22 +51,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.local.ChatSessionEntity
+import com.example.data.remote.CloudChatSession
 import com.example.domain.AssistantMode
 import java.util.Calendar
 
 @Composable
 fun HistoryDrawerContent(
-    sessions: List<ChatSessionEntity>,
-    activeSessionId: Long?,
+    sessions: List<CloudChatSession>,
+    activeSessionId: String?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onNewChatClick: () -> Unit,
-    onSessionClick: (ChatSessionEntity) -> Unit,
-    onDeleteSession: (Long) -> Unit,
+    onSessionClick: (CloudChatSession) -> Unit,
+    onDeleteSession: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var pendingDelete by remember { mutableStateOf<ChatSessionEntity?>(null) }
+    var pendingDelete by remember { mutableStateOf<CloudChatSession?>(null) }
     val todayLabel = stringResource(R.string.today_label)
     val yesterdayLabel = stringResource(R.string.yesterday_label)
     val earlierLabel = stringResource(R.string.earlier_label)
@@ -75,9 +75,11 @@ fun HistoryDrawerContent(
         val todayStart = startOfDaysAgo(0)
         val yesterdayStart = startOfDaysAgo(1)
         sessions.groupBy { session ->
+            val millis = (session.updatedAt ?: session.createdAt)?.toDate()?.time
+                ?: System.currentTimeMillis()
             when {
-                session.updatedAt >= todayStart -> todayLabel
-                session.updatedAt >= yesterdayStart -> yesterdayLabel
+                millis >= todayStart -> todayLabel
+                millis >= yesterdayStart -> yesterdayLabel
                 else -> earlierLabel
             }
         }
@@ -92,7 +94,6 @@ fun HistoryDrawerContent(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Brand Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -128,7 +129,6 @@ fun HistoryDrawerContent(
             }
         }
 
-        // New Chat CTA
         Button(
             onClick = onNewChatClick,
             shape = RoundedCornerShape(16.dp),
@@ -153,7 +153,6 @@ fun HistoryDrawerContent(
             )
         }
 
-        // Search box
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
